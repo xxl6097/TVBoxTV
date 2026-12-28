@@ -90,6 +90,9 @@ struct SettingPage {
   @State favSyncOn: boolean = false;
   /** 「数据」分组里显示的缓存占用文案 */
   @State cacheText: string = '';
+  private cacheRevision: number = 0;
+  private clearingCache: boolean = false;
+  private cacheActive: boolean = false;
   /** TV 端左侧导航当前选中分组：source/update/webdav/sites/data/about */
   @State tvNav: string = 'source';
   /** WebDAV 网盘源列表 */
@@ -133,6 +136,7 @@ struct SettingPage {
   private readonly QR_BOX: number = 220;
 
   async aboutToAppear(): Promise<void> {
+    this.cacheActive = true;
     await Store.init(getContext(this) as common.UIAbilityContext);
     await Store.ensureLoaded();
     this.url = await Store.getConfigUrl();
@@ -284,6 +288,8 @@ struct SettingPage {
   }
 
   aboutToDisappear(): void {
+    this.cacheActive = false;
+    this.cacheRevision++;
     // 离开设置页就不再接受手机写入，避免后台被人往配置里塞东西
     QrServer.stop();
     if (this.msgTimer >= 0) {
@@ -1250,8 +1256,18 @@ struct SettingPage {
   }
 
   /** 缓存占用文案：磁盘（封面图等）+ 接口响应缓存条数 */
-  private refreshCacheText(): void {
-    const disk: number = Store.cacheDirBytes();
+  private async refreshCacheText(): Promise<void> {
+    if (!this.cacheActive || this.clearingCache) {
+      return;
+    }
+    const revision: number = ++this.cacheRevision;
+    const disk: number = await Store.cacheDirBytes();
+    if (revision === this.cacheRevision) {
+      this.showCacheSize(disk);
+    }
+  }
+
+  private showCacheSize(disk: number): void {
     const n: number = Cms.cacheCount();
     this.cacheText = this.fmtBytes(disk) + (n > 0 ? ' · 接口 ' + n + ' 项' : '');
   }
@@ -1262,11 +1278,26 @@ struct SettingPage {
    * 只清两样：应用私有 cacheDir（系统图片框架缓存的封面、临时文件，删了会自动重建）
    * 和内存里的接口响应缓存。配置、播放历史、收藏都不在这里，不会被误删。
    */
-  clearCache(): void {
-    const freed: number = Store.clearCacheDir();
-    Cms.clearCache();
-    this.refreshCacheText();
-    this.toast(freed > 0 ? ('已清理 ' + this.fmtBytes(freed)) : '缓存已经是空的', '#B7F0BC');
+  async clearCache(): Promise<void> {
+    if (this.clearingCache) {
+      return;
+    }
+    this.clearingCache = true;
+    // 清理前发起的统计即使晚返回，也不能覆盖清理后的占用。
+    this.cacheRevision++;
+    try {
+      const before: number = await Store.cacheDirBytes();
+      await Store.clearCacheDir();
+      Cms.clearCache();
+      const disk: number = await Store.cacheDirBytes();
+      if (this.cacheActive) {
+        this.showCacheSize(disk);
+        const freed: number = before - disk;
+        this.toast(freed > 0 ? ('已清理 ' + this.fmtBytes(freed)) : '缓存已经是空的', '#B7F0BC');
+      }
+    } finally {
+      this.clearingCache = false;
+    }
   }
 
   /** 清空搜索历史（搜索页的「猜你想搜」也跟着空掉） */
