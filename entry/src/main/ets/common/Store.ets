@@ -1,6 +1,6 @@
 import dataPreferences from '@ohos.data.preferences';
 import common from '@ohos.app.ability.common';
-import fs from '@ohos.file.fs';
+import { fileIo as fs } from '@kit.CoreFileKit';
 import hilog from '@ohos.hilog';
 import { RawConfig, RawSite, RawParse, RawLive, Site, ParseRule, Vod, WebdavSource, WebdavVod, WdHistory } from './Model';
 import { Http } from './Http';
@@ -490,24 +490,22 @@ export class Store {
   /**
    * 递归统计一个目录占用的字节数。
    *
-   * 用同步接口：设置页只是点开看一眼，目录项也就几十上百个，同步读完更简单，
-   * 也不用把「正在统计」做成一个状态。读不到的项直接跳过——缓存目录里有正在
-   * 被写的文件时 stat 会失败，那不该让整个统计中断。
+   * 封面文件多时逐项异步读取，避免阻塞设置页。读不到的项直接跳过。
    */
-  private static dirBytes(dir: string): number {
+  private static async dirBytes(dir: string): Promise<number> {
     let total: number = 0;
     let names: string[] = [];
     try {
-      names = fs.listFileSync(dir);
+      names = await fs.listFile(dir);
     } catch (e) {
       return 0;
     }
     for (let i = 0; i < names.length; i++) {
       const p: string = dir + '/' + names[i];
       try {
-        const st = fs.statSync(p);
+        const st: fs.Stat = await fs.stat(p);
         if (st.isDirectory()) {
-          total += Store.dirBytes(p);
+          total += await Store.dirBytes(p);
         } else {
           total += st.size;
         }
@@ -543,11 +541,11 @@ export class Store {
   }
 
   /** 应用私有缓存目录占多少字节（module 级 + 应用级） */
-  static cacheDirBytes(): number {
+  static async cacheDirBytes(): Promise<number> {
     const dirs: string[] = Store.cacheDirs();
     let total: number = 0;
     for (let i = 0; i < dirs.length; i++) {
-      total += Store.dirBytes(dirs[i]);
+      total += await Store.dirBytes(dirs[i]);
     }
     hilog.info(0x1000, 'BOXN', 'cache dirs=%{public}d bytes=%{public}d', dirs.length, total);
     return total;
@@ -559,35 +557,30 @@ export class Store {
    * 只动 `cacheDir`：里面是系统图片框架缓存的封面、临时下载文件，删掉会被自动重建。
    * 配置（preferences）、历史、收藏都不在这里，不会被碰到。
    */
-  static clearCacheDir(): number {
+  static async clearCacheDir(): Promise<void> {
     const dirs: string[] = Store.cacheDirs();
-    if (dirs.length === 0) {
-      return 0;
-    }
-    const before: number = Store.cacheDirBytes();
     for (let d = 0; d < dirs.length; d++) {
       const dir: string = dirs[d];
       let names: string[] = [];
       try {
-        names = fs.listFileSync(dir);
+        names = await fs.listFile(dir);
       } catch (e) {
         continue;
       }
       for (let i = 0; i < names.length; i++) {
         const p: string = dir + '/' + names[i];
         try {
-          const st = fs.statSync(p);
+          const st: fs.Stat = await fs.stat(p);
           if (st.isDirectory()) {
-            fs.rmdirSync(p);
+            await fs.rmdir(p);
           } else {
-            fs.unlinkSync(p);
+            await fs.unlink(p);
           }
         } catch (e) {
           // 删不掉就留着，下次再说
         }
       }
     }
-    return before - Store.cacheDirBytes();
   }
 
   /** 启动时用缓存恢复站点列表；没有缓存则返回 false */
